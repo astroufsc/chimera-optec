@@ -1,79 +1,72 @@
-#! /usr/bin/env python
-# -*- coding: iso-8859-1 -*-
-
-# chimera - observatory automation system
-# Copyright (C) 2006-2007  P. Henrique Silva <henrique@astro.ufsc.br>
-
-# This program is free software; you can redistribute it and/or
-# modify it under the terms of the GNU General Public License
-# as published by the Free Software Foundation; either version 2
-# of the License, or (at your option) any later version.
-
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-
-# You should have received a copy of the GNU General Public License
-# along with this program; if not, write to the Free Software
-# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
-# 02110-1301, USA.
+# SPDX-FileCopyrightText: 2006-present Paulo Henrique Silva <ph.silva@gmail.com>
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Driver for the Optec TCF-S / NGF-S focuser over a serial line."""
 
 import os
-import serial
-import time
 import threading
+import time
 
-from chimera.interfaces.focuser import (InvalidFocusPositionException,
-                                        FocuserFeature, FocuserAxis)
-
-from chimera.instruments.focuser import FocuserBase
-
-from chimera.core.lock import lock
+import serial
 from chimera.core.constants import SYSTEM_CONFIG_DIRECTORY
-
+from chimera.core.lock import lock
+from chimera.instruments.focuser import FocuserBase
+from chimera.interfaces.focuser import (
+    FocuserAxis,
+    FocuserFeature,
+    InvalidFocusPositionException,
+)
 from chimera.util.enum import Enum
 
-
-__all__ = ['OptecTCFS']
-
-
-Mode = Enum("Manual", "Free", "Auto_A", "Auto_B")
-Direction = Enum("IN", "OUT")
+__all__ = ["OptecTCFS"]
 
 
-class OptecTCFS (FocuserBase):
+class Mode(Enum):
+    MANUAL = "Manual"
+    FREE = "Free"
+    AUTO_A = "Auto_A"
+    AUTO_B = "Auto_B"
 
+
+class Direction(Enum):
+    IN = "IN"
+    OUT = "OUT"
+
+
+class OptecTCFS(FocuserBase):
     def __init__(self):
         FocuserBase.__init__(self)
 
         self.tty = None
 
-        self._directions = {Direction.IN: "FI",
-                            Direction.OUT: "FO"}
+        self._directions = {Direction.IN: "FI", Direction.OUT: "FO"}
 
-        self._modes = {Mode.Manual: "M",
-                       Mode.Free: "F",
-                       Mode.Auto_A: "A",
-                       Mode.Auto_B: "B"}
+        self._modes = {
+            Mode.MANUAL: "M",
+            Mode.FREE: "F",
+            Mode.AUTO_A: "A",
+            Mode.AUTO_B: "B",
+        }
 
-        self._supports = {FocuserFeature.TEMPERATURE_COMPENSATION: True,
-                          FocuserFeature.POSITION_FEEDBACK: True,
-                          FocuserFeature.ENCODER: True,
-                          FocuserFeature.CONTROLLABLE_X: False,
-                          FocuserFeature.CONTROLLABLE_Y: False,
-                          FocuserFeature.CONTROLLABLE_Z: True,
-                          FocuserFeature.CONTROLLABLE_U: False,
-                          FocuserFeature.CONTROLLABLE_V: False,
-                          FocuserFeature.CONTROLLABLE_W: False}
+        self._supports = {
+            FocuserFeature.TEMPERATURE_COMPENSATION: True,
+            FocuserFeature.POSITION_FEEDBACK: True,
+            FocuserFeature.ENCODER: True,
+            FocuserFeature.CONTROLLABLE_X: False,
+            FocuserFeature.CONTROLLABLE_Y: False,
+            FocuserFeature.CONTROLLABLE_Z: True,
+            FocuserFeature.CONTROLLABLE_U: False,
+            FocuserFeature.CONTROLLABLE_V: False,
+            FocuserFeature.CONTROLLABLE_W: False,
+        }
 
         # debug log
-        self._debugLog = None
+        self._debug_log = None
         try:
-            self._debugLog = open(
-                os.path.join(SYSTEM_CONFIG_DIRECTORY, "optec-debug.log"), "w")
-        except IOError, e:
-            self.log.warning("Could not create meade debug file (%s)" % str(e))
+            self._debug_log = open(
+                os.path.join(SYSTEM_CONFIG_DIRECTORY, "optec-debug.log"), "w"
+            )
+        except OSError as e:
+            self.log.warning(f"Could not create Optec debug file ({e})")
 
     def __start__(self):
         self.open()
@@ -86,21 +79,22 @@ class OptecTCFS (FocuserBase):
 
     @lock
     def open(self):
-
-        self.tty = serial.Serial(self["device"],
-                                 baudrate=19200,  # MUST be 19200 bits
-                                 bytesize=serial.EIGHTBITS,
-                                 parity=serial.PARITY_NONE,
-                                 stopbits=serial.STOPBITS_ONE,
-                                 timeout=None,
-                                 xonxoff=False,
-                                 rtscts=False)
+        self.tty = serial.Serial(
+            self["device"],
+            baudrate=19200,  # MUST be 19200 bits
+            bytesize=serial.EIGHTBITS,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            timeout=None,
+            xonxoff=False,
+            rtscts=False,
+        )
 
         self.tty.timeout = self["open_timeout"]
-        self.tty.flushInput()
-        self.tty.flushOutput()
+        self.tty.reset_input_buffer()
+        self.tty.reset_output_buffer()
 
-        self._setMode(Mode.Manual)
+        self._set_mode(Mode.MANUAL)
 
         self["focuser_model"] = "Optec NGF-S"
 
@@ -108,52 +102,44 @@ class OptecTCFS (FocuserBase):
 
     @lock
     def close(self):
-
-        if self.tty.isOpen():
+        if self.tty.is_open:
             self.tty.close()
             return True
 
     @lock
-    def getTemperature(self):
-
-        cmd = "FTMPRO"
-
+    def get_temperature(self):
         self.tty.timeout = self["open_timeout"]
 
-        self._write(cmd)
+        self._write("FTMPRO")
 
         temp = self._readline()
 
         if not temp:
-            raise IOError("Error getting focuser temperature (read timeout).")
+            raise OSError("Error getting focuser temperature (read timeout).")
 
         temp = temp[2:-1]
         try:
-            temp = float(temp)
-            return temp
-        except:
+            return float(temp)
+        except ValueError:
             return -300
 
     @lock
-    def moveIn(self, n, axis=FocuserAxis.Z):
-        # Check if axis is on the permitted axis list
-        self._checkAxis(axis)
+    def move_in(self, n, axis=FocuserAxis.Z):
+        self._check_axis(axis)
 
         return self._move(Direction.IN, n)
 
     @lock
-    def moveOut(self, n, axis=FocuserAxis.Z):
-        # Check if axis is on the permitted axis list
-        self._checkAxis(axis)
+    def move_out(self, n, axis=FocuserAxis.Z):
+        self._check_axis(axis)
 
         return self._move(Direction.OUT, n)
 
     @lock
-    def moveTo(self, position, axis=FocuserAxis.Z):
-        # Check if axis is on the permitted axis list
-        self._checkAxis(axis)
+    def move_to(self, position, axis=FocuserAxis.Z):
+        self._check_axis(axis)
 
-        current = self.getPosition()
+        current = self.get_position()
 
         delta = position - current
 
@@ -167,100 +153,97 @@ class OptecTCFS (FocuserBase):
                 return self._move(Direction.IN, abs(delta))
             else:
                 return True
-        except InvalidFocusPositionException:
+        except InvalidFocusPositionException as e:
             raise InvalidFocusPositionException(
-                "Moving to %s is outside the limits" % position)
+                f"Moving to {position} is outside the limits"
+            ) from e
 
-    def _inRange(self, direction, n):
-
-        current = self.getPosition()
+    def _in_range(self, direction, n):
+        current = self.get_position()
 
         if direction == Direction.IN:
             target = current - n
         else:
             target = current + n
 
-        min_pos, max_pos = self.getRange()
+        min_pos, max_pos = self.get_range()
 
         return min_pos <= target <= max_pos
 
     def _move(self, direction, steps):
-
-        if not self._inRange(direction, steps):
+        if not self._in_range(direction, steps):
             raise InvalidFocusPositionException(
-                "Moving %d steps %s is outside focuser limits." % (steps, direction))
+                f"Moving {steps} steps {direction} is outside focuser limits."
+            )
 
         if direction not in Direction:
-            raise ValueError("Invalid direction '%s'." % direction)
+            raise ValueError(f"Invalid direction '{direction}'.")
 
-        cmd = "%s%04d" % (self._directions[direction], steps)
+        cmd = f"{self._directions[direction]}{steps:04d}"
 
         self.tty.timeout = self["move_timeout"]
 
-        self.log.debug('Moving focuser %i steps on %s direction' % (steps, repr(self._directions[direction])))
+        self.log.debug(
+            f"Moving focuser {steps} steps on {self._directions[direction]!r} direction"
+        )
 
         self._write(cmd)
 
         ack = self._readline()
 
         if not ack:
-            raise IOError("Error moving the focuser (read timeout).")
+            raise OSError("Error moving the focuser (read timeout).")
 
         if ack.startswith("ER=2"):
-            # boundary problem... when moving to an upper ow lower bound,
+            # boundary problem... when moving to an upper or lower bound,
             # ER=2 is returned and the usual * ack comes later
             ack = self._readline()
 
             if not ack:
-                raise IOError("Error moving the focuser (read timeout).")
+                raise OSError("Error moving the focuser (read timeout).")
 
-        if not ack.startswith('*'):
+        if not ack.startswith("*"):
             raise ValueError("Error moving the focuser (bad ack).")
 
         return True
 
     @lock
-    def getPosition(self, axis=FocuserAxis.Z):
-        # Check if axis is on the permitted axis list
-        self._checkAxis(axis)
-
-        cmd = "FPOSRO"
+    def get_position(self, axis=FocuserAxis.Z):
+        self._check_axis(axis)
 
         self.tty.timeout = self["open_timeout"]
 
-        self._write(cmd)
+        self._write("FPOSRO")
 
         ack = self._readline()
 
         if not ack:
             # try again
-            return self.getPosition()
-            #raise IOError("Error getting focuser position (read timeout).")
+            return self.get_position()
 
-        # parse ack and returns
+        # parse ack and return
         try:
-            return int(ack.split('=')[1])
-        except ValueError, e:
-            raise IOError(
-                "Error getting focuser position. Invalid position returned '%s'" % ack)
+            return int(ack.split("=")[1])
+        except (ValueError, IndexError) as e:
+            raise OSError(
+                f"Error getting focuser position. Invalid position returned '{ack}'"
+            ) from e
 
-    def getRange(self, axis=FocuserAxis.Z):
-        # Check if axis is on the permitted axis list
-        self._checkAxis(axis)
+    def get_range(self, axis=FocuserAxis.Z):
+        self._check_axis(axis)
 
         return 0, 7000
 
-    def _setMode(self, mode):
-
+    def _set_mode(self, mode):
         if mode not in Mode:
-            raise ValueError("Invalid mode '%s'." % mode)
+            raise ValueError(f"Invalid mode '{mode}'.")
 
-        cmd = "F%sMODE" % mode
+        cmd = f"F{mode.value}MODE"
 
-        # FIXME: well, bad protocol design: diferent modes have diferent ack messages,
-        # we only support M mode right now.
-        if mode != Mode.Manual:
-            raise NotImplementedError("%s mode not supported." % mode)
+        # FIXME: bad protocol design: different modes have different ack
+        # messages, we only support M mode right now.
+        if mode != Mode.MANUAL:
+            raise NotImplementedError(f"{mode} mode not supported.")
 
         self.tty.timeout = self["open_timeout"]
 
@@ -269,11 +252,13 @@ class OptecTCFS (FocuserBase):
         ack = self._readline()
 
         if not ack:
-            raise IOError("Error trying to set focuser mode to '%s' (read timeout)." % self._modes[mode])
+            raise OSError(
+                f"Error trying to set focuser mode to '{self._modes[mode]}' "
+                "(read timeout)."
+            )
 
-        if not ack.startswith('!'):
-            raise IOError(
-                "Error setting focuser mode to '%s' (bad ack %s)." % (mode, repr(ack)))
+        if not ack.startswith("!"):
+            raise OSError(f"Error setting focuser mode to '{mode}' (bad ack {ack!r}).")
 
         return True
 
@@ -282,56 +267,45 @@ class OptecTCFS (FocuserBase):
     #
 
     def _debug(self, msg):
-        if self._debugLog:
-            print >> self._debugLog, time.time(
-            ), threading.currentThread().getName(), msg
-            self._debugLog.flush()
+        if self._debug_log:
+            self._debug_log.write(
+                f"{time.time()} {threading.current_thread().name} {msg}\n"
+            )
+            self._debug_log.flush()
 
     def _read(self, n=1):
+        if not self.tty.is_open:
+            raise OSError("Device not open")
 
-        if not self.tty.isOpen():
-            raise IOError("Device not open")
-
-        self.tty.flushInput()
+        self.tty.reset_input_buffer()
 
         return self.tty.read(n)
 
     def _readline(self):
+        if not self.tty.is_open:
+            raise OSError("Device not open")
 
-        """
+        self.tty.reset_input_buffer()
 
-        :rtype : object
-        """
-        if not self.tty.isOpen():
-            raise IOError("Device not open")
-
-        self.tty.flushInput()
-
-        ret = self.tty.readline()
-        if ret.startswith('ER=1'):
+        ret = self.tty.readline().decode(errors="replace")
+        if ret.startswith("ER=1"):
             self.log.error("Focuser temperature probe seems not properly attached")
             ret = ret.split("\n")[-2]
-            self._debug("[read ] %s" % repr(ret))
+            self._debug(f"[read ] {ret!r}")
 
-        if ret:
-            return ret
-        else:
-            return ""
+        return ret if ret else ""
 
     def _readbool(self, n=1):
-        ret = int(self._read(1))
+        ret = int(self._read(1).decode() or 0)
 
-        if not ret:
-            return False
-
-        return True
+        return bool(ret)
 
     def _write(self, data, eol=""):
-        if not self.tty.isOpen():
-            raise IOError("Device not open")
+        if not self.tty.is_open:
+            raise OSError("Device not open")
 
-        self.tty.flushOutput()
+        self.tty.reset_output_buffer()
 
-        self._debug("[write] %s" % (repr(data + eol)))
+        self._debug(f"[write] {(data + eol)!r}")
 
-        return self.tty.write("%s%s" % (data, eol))
+        return self.tty.write(f"{data}{eol}".encode())
