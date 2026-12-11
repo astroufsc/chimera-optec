@@ -6,14 +6,10 @@ This is a plugin for the [Chimera observatory control system](https://github.com
 
 ## Installation
 
-```bash
-pip install -U chimera_optec
-```
-
-Or install from source:
+Install from source into chimera's environment:
 
 ```bash
-pip install -U git+https://github.com/astroufsc/chimera-optec.git
+uv pip install git+https://github.com/astroufsc/chimera-optec.git
 ```
 
 ## Configuration Example
@@ -26,6 +22,8 @@ instruments:
     - name: focuser
       type: OptecTCFS
       device: /dev/ttyUSB0
+      open_timeout: 10  # seconds per reply; a position read gives up after 3 tries
+      move_timeout: 60  # seconds a move may take
 ```
 
 

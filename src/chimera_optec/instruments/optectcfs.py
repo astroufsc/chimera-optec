@@ -19,6 +19,9 @@ from chimera.util.enum import Enum
 
 __all__ = ["OptecTCFS"]
 
+# a lost reply is retried, but a silent focuser must not hold the lock forever
+POSITION_ATTEMPTS = 3
+
 
 class Mode(Enum):
     MANUAL = "Manual"
@@ -69,7 +72,12 @@ class OptecTCFS(FocuserBase):
             self.log.warning(f"Could not create Optec debug file ({e})")
 
     def __start__(self):
-        self.open()
+        try:
+            self.open()
+        except Exception:
+            # the Manager does not call __stop__ after a failed start
+            self.close()
+            raise
         self["model"] = "Optec NGF-S"
         return True
 
@@ -102,7 +110,7 @@ class OptecTCFS(FocuserBase):
 
     @lock
     def close(self):
-        if self.tty.is_open:
+        if self.tty is not None and self.tty.is_open:
             self.tty.close()
             return True
 
@@ -171,6 +179,8 @@ class OptecTCFS(FocuserBase):
         return min_pos <= target <= max_pos
 
     def _move(self, direction, steps):
+        steps = int(steps)
+
         if not self._in_range(direction, steps):
             raise InvalidFocusPositionException(
                 f"Moving {steps} steps {direction} is outside focuser limits."
@@ -213,13 +223,16 @@ class OptecTCFS(FocuserBase):
 
         self.tty.timeout = self["open_timeout"]
 
-        self._write("FPOSRO")
-
-        ack = self._readline()
-
-        if not ack:
-            # try again
-            return self.get_position()
+        for _ in range(POSITION_ATTEMPTS):
+            self._write("FPOSRO")
+            ack = self._readline()
+            if ack:
+                break
+        else:
+            raise OSError(
+                f"Error getting focuser position (no reply to {POSITION_ATTEMPTS} "
+                f"requests of {self['open_timeout']} s each)."
+            )
 
         # parse ack and return
         try:
